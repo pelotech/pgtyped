@@ -31,8 +31,8 @@ const transformProps = {
 };
 
 const Transform = z.discriminatedUnion('mode', [
-  z.object({ mode: z.literal('sql'), ...transformProps }).strict(),
-  z.object({ mode: z.literal('ts'), ...transformProps }).strict(),
+  z.strictObject({ mode: z.literal('sql'), ...transformProps }),
+  z.strictObject({ mode: z.literal('ts'), ...transformProps }),
 ]);
 
 /**
@@ -60,16 +60,13 @@ const Transform = z.discriminatedUnion('mode', [
  * No type name Postgres reports contains a dot: `pg_type.typname` is not
  * schema-qualified, so a dotted key never matched anything anyway.
  */
-const TypeOverrideKey = z.string().refine(
-  (key) => !key.includes('.'),
-  (key) => ({
-    message:
-      `"${key}" looks like a column, and typesOverrides is keyed by Postgres type name — ` +
-      `a column-scoped override has never had any effect (#567). ` +
-      `Override the column's type name instead, or give the column a domain type ` +
-      `(CREATE DOMAIN) and override the domain's name.`,
-  }),
-);
+const TypeOverrideKey = z.string().refine((key) => !key.includes('.'), {
+  error: (issue) =>
+    `"${issue.input}" looks like a column, and typesOverrides is keyed by Postgres type name — ` +
+    `a column-scoped override has never had any effect (#567). ` +
+    `Override the column's type name instead, or give the column a domain type ` +
+    `(CREATE DOMAIN) and override the domain's name.`,
+});
 
 /**
  * Where the type aliases every generated file shares are emitted.
@@ -85,15 +82,12 @@ const TypeOverrideKey = z.string().refine(
 const SharedTypesFile = z
   .union([
     z.literal(false),
-    z.string().refine(
-      (file) => /\.[mc]?ts$/.test(file) && !isAbsolute(file),
-      (file) => ({
-        message:
-          `"${file}" is not a usable shared types file: it must be a TypeScript file name ` +
-          `relative to srcDir, ending in .ts, .mts or .cts. Set it to false to turn shared ` +
-          `types off instead.`,
-      }),
-    ),
+    z.string().refine((file) => /\.[mc]?ts$/.test(file) && !isAbsolute(file), {
+      error: (issue) =>
+        `"${issue.input}" is not a usable shared types file: it must be a TypeScript file name ` +
+        `relative to srcDir, ending in .ts, .mts or .cts. Set it to false to turn shared ` +
+        `types off instead.`,
+    }),
   ])
   .default(DEFAULT_SHARED_TYPES_FILE);
 
@@ -105,59 +99,73 @@ const SharedTypesFile = z
  * wrong schema without saying a word. The one exception is `db.ssl`, which is
  * handed to node's TLS stack verbatim.
  */
-const Config = z
-  .object({
-    transforms: z.array(Transform),
-    srcDir: z.string(),
-    failOnError: z.boolean().default(false),
-    camelCaseColumnNames: z.boolean().default(false),
-    hungarianNotation: z.boolean().default(false),
-    nonEmptyArrayParams: z.boolean().default(false),
-    optionalNullParams: z.boolean().default(true),
-    preparedStatements: z.boolean().default(true),
-    checkPrivileges: z.boolean().default(false),
-    sharedTypesFile: SharedTypesFile,
-    dbUrl: z.string().optional(),
-    db: z
-      .object({
-        host: z.string().optional(),
-        port: z.number().optional(),
-        user: z.string().optional(),
-        password: z.string().optional(),
-        dbName: z.string().optional(),
-        // Passed through to node-postgres, which hands it to node's TLS
-        // stack: an open set of options this schema has no business
-        // enumerating, so this one object stays permissive.
-        ssl: z
-          .union([
-            z.boolean(),
-            z.custom<tls.ConnectionOptions>(
-              (v) => typeof v === 'object' && v !== null,
-            ),
-          ])
-          .optional(),
-      })
-      .strict()
-      .optional(),
-    typesOverrides: z
-      .record(
-        TypeOverrideKey,
-        z.union([
-          z.string(),
-          z
-            .object({
-              parameter: z.string().optional(),
-              return: z.string().optional(),
-            })
-            .strict(),
-        ]),
-      )
-      .optional(),
-  })
-  .strict();
+const Config = z.strictObject({
+  transforms: z.array(Transform),
+  srcDir: z.string(),
+  failOnError: z.boolean().default(false),
+  camelCaseColumnNames: z.boolean().default(false),
+  hungarianNotation: z.boolean().default(false),
+  nonEmptyArrayParams: z.boolean().default(false),
+  optionalNullParams: z.boolean().default(true),
+  preparedStatements: z.boolean().default(true),
+  checkPrivileges: z.boolean().default(false),
+  sharedTypesFile: SharedTypesFile,
+  dbUrl: z.string().optional(),
+  db: z
+    .strictObject({
+      host: z.string().optional(),
+      port: z.number().optional(),
+      user: z.string().optional(),
+      password: z.string().optional(),
+      dbName: z.string().optional(),
+      // Passed through to node-postgres, which hands it to node's TLS
+      // stack: an open set of options this schema has no business
+      // enumerating, so this one object stays permissive.
+      ssl: z
+        .union([
+          z.boolean(),
+          z.custom<tls.ConnectionOptions>(
+            (v) => typeof v === 'object' && v !== null,
+          ),
+        ])
+        .optional(),
+    })
+    .optional(),
+  typesOverrides: z
+    .record(
+      TypeOverrideKey,
+      z.union([
+        z.string(),
+        z.strictObject({
+          parameter: z.string().optional(),
+          return: z.string().optional(),
+        }),
+      ]),
+    )
+    .optional(),
+});
 
 export type IConfig = z.input<typeof Config>;
 export type TransformConfig = z.infer<typeof Transform>;
+
+function formatConfigIssue(
+  issue: z.core.$ZodIssue,
+  parentPath: PropertyKey[] = [],
+): string[] {
+  const path = [...parentPath, ...issue.path];
+  // Zod 4 wraps record-key refinements in an invalid_key issue. Keep the
+  // underlying explanation and attach it to the record entry's full path.
+  if (issue.code === 'invalid_key') {
+    return issue.issues.flatMap((nested) => formatConfigIssue(nested, path));
+  }
+  // Report unknown keys individually so the path names the thing to fix.
+  if (issue.code === 'unrecognized_keys') {
+    return issue.keys.map(
+      (key) => `${[...path, key].join('.')}: unrecognized key`,
+    );
+  }
+  return [`${path.join('.') || '(root)'}: ${issue.message}`];
+}
 
 export interface ParsedConfig {
   db: {
@@ -380,16 +388,7 @@ export function parseConfig(
   if (!result.success) {
     throw new Error(
       result.error.issues
-        .flatMap((issue) =>
-          // Zod reports unknown keys against the enclosing object and lists
-          // them in the message, which reads as `db: Unrecognized key(s) ...`.
-          // Reported per key instead, the path is the thing to go and fix.
-          issue.code === 'unrecognized_keys'
-            ? issue.keys.map(
-                (key) => `${[...issue.path, key].join('.')}: unrecognized key`,
-              )
-            : [`${issue.path.join('.') || '(root)'}: ${issue.message}`],
-        )
+        .flatMap((issue) => formatConfigIssue(issue))
         .join('\n'),
     );
   }
