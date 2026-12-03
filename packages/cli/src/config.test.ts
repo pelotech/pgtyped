@@ -119,6 +119,18 @@ describe('parseConfig', () => {
     );
   });
 
+  test.each(['shared.js', '/tmp/shared.ts'])(
+    'sharedTypesFile explains how to fix %s',
+    (value) => {
+      expect(() => parseConfig(configFile({ sharedTypesFile: value }))).toThrow(
+        `"${value}" is not a usable shared types file`,
+      );
+      expect(() => parseConfig(configFile({ sharedTypesFile: value }))).toThrow(
+        /relative to srcDir, ending in \.ts, \.mts or \.cts/,
+      );
+    },
+  );
+
   test('explicit values are honoured', () => {
     const c = parseConfig(
       configFile({ preparedStatements: false, hungarianNotation: true }),
@@ -218,7 +230,9 @@ describe('parseConfig', () => {
             typesOverrides: { 'lobbies.status': './x.js#MyStatus' },
           }),
         ),
-      ).toThrow(/"lobbies\.status" looks like a column/);
+      ).toThrow(
+        /typesOverrides\.lobbies\.status: "lobbies\.status" looks like a column/,
+      );
       expect(() =>
         parseConfig(
           configFile({
